@@ -374,7 +374,7 @@ function pedirSenha(hashEsperado) {
   entrada.focus();
   const confirmar = async () => {
     const texto = entrada.value || "";
-    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(texto));
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("kairos:" + tokenGaleria + ":" + texto));
     const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
     if (hex === hashEsperado.toLowerCase()) {
       sessionStorage.setItem("kairos-galeria-" + tokenGaleria, hashEsperado);
