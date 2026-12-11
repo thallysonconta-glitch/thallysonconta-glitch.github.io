@@ -497,3 +497,44 @@ h1 {
   .spinner { animation-duration: 2.4s; }
   .tile img, .capa-fundo { transition: none; }
 }
+
+/* ---------- senha, progresso e estado de download ---------- */
+.campo-senha {
+  display: block; width: 100%; max-width: 320px; margin: 20px auto 0;
+  padding: 14px 18px; border-radius: 999px; text-align: center;
+  border: 1px solid var(--glass-borda); background: var(--glass);
+  color: var(--creme); font: inherit; font-size: 16px;
+}
+.campo-senha::placeholder { color: var(--creme-fraco); }
+#senhaCaixa .botao-claro { margin-top: 16px; }
+.senha-erro { margin-top: 12px !important; color: #ffb4a2; font-size: 14px; }
+.progresso-downloads {
+  height: 6px; margin: 0 6px 8px; border-radius: 999px; overflow: hidden;
+  background: rgba(243, 234, 217, 0.16);
+}
+.progresso-downloads span {
+  display: block; height: 100%; width: 0; border-radius: 999px;
+  background: var(--creme); transition: width 0.35s ease;
+}
+.estado-download {
+  position: absolute; left: 8px; top: 8px; z-index: 2;
+  padding: 5px 10px; border-radius: 999px; font-size: 11px; font-weight: 700;
+  background: rgba(7, 18, 15, 0.68); color: var(--creme);
+  border: 1px solid var(--glass-borda);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  pointer-events: none;
+}
+.estado-download[data-estado="concluido"] { background: var(--creme); color: #0c1d17; }
+.estado-download[data-estado="erro"] { background: rgba(90, 26, 18, 0.85); }
+.tile img, .tc-palco img {
+  -webkit-user-select: none; user-select: none;
+  -webkit-touch-callout: none;
+}
+.tc-foto-caixa, .tc-video-caixa {
+  position: relative; display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 12px;
+  max-width: 100%; max-height: 100%;
+}
+.tc-foto-caixa img { min-height: 0; }
+.tc-carregando { padding: 0; }
+.tc-alt { font-size: 13px; padding: 10px 18px; }

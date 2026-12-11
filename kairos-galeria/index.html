@@ -29,6 +29,15 @@
       <button class="botao-glass" id="estadoBotao" type="button" hidden>Tentar de novo</button>
     </section>
 
+    <!-- Senha opcional (só aparece se a galeria tiver senha) -->
+    <section class="estado" id="senhaCaixa" hidden>
+      <h2>Esta galeria tem senha</h2>
+      <p>Digite a senha que o estúdio enviou para abrir suas fotos e vídeos.</p>
+      <input class="campo-senha" id="senhaEntrada" type="password" autocomplete="current-password" placeholder="Senha da galeria">
+      <p class="senha-erro" id="senhaErro" hidden>Senha incorreta. Confira e tente de novo.</p>
+      <button class="botao-claro" id="senhaConfirmar" type="button">Abrir galeria</button>
+    </section>
+
     <!-- Mosaico de mídias (linhas justificadas montadas pelo app.js) -->
     <section class="galeria" id="galeria" hidden aria-label="Fotos e vídeos da galeria"></section>
   </main>
@@ -39,6 +48,7 @@
 
   <!-- Barra fixa inferior: Enviar seleção / Baixar todas -->
   <div class="barra-inferior" id="barraInferior" hidden>
+    <div class="progresso-downloads" id="progressoDownloads" hidden aria-hidden="true"><span></span></div>
     <button class="botao-principal" id="botaoPrincipal" type="button"></button>
   </div>
 

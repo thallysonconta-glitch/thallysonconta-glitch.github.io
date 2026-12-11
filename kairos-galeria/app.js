@@ -64,25 +64,58 @@ const SVG_PLAY =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg>';
 
 // ---------- URLs do Google Drive ----------
+// Miniatura/prévia: lh3.googleusercontent.com é o caminho direto da imagem
+// (o endpoint drive.google.com/thumbnail falha/redirect em alguns casos e
+// deixava o álbum final sem prévia). Mantemos o thumbnail como reserva.
+// Download: drive.usercontent.google.com com confirm=t baixa direto, sem a
+// página intermediária de confirmação que o uc?export=download mostra em
+// arquivos grandes (era o "não dá pra baixar" do álbum final).
 const urlMiniatura = (id, largura) =>
+  `https://lh3.googleusercontent.com/d/${encodeURIComponent(id)}=w${largura}`;
+const urlMiniaturaReserva = (id, largura) =>
   `https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w${largura}`;
+const urlOriginalFoto = (id) =>
+  `https://lh3.googleusercontent.com/d/${encodeURIComponent(id)}=s0`;
 const urlDownload = (id) =>
-  `https://drive.google.com/uc?export=download&id=${encodeURIComponent(id)}`;
+  `https://drive.usercontent.google.com/download?id=${encodeURIComponent(id)}&export=download&confirm=t`;
 const urlEmbedVideo = (id) =>
   `https://drive.google.com/file/d/${encodeURIComponent(id)}/preview`;
 
-// Id da imagem de capa/miniatura da mídia, conforme o modo.
-// Na pré-seleção só previaId/capaId — webId/originalId nem são lidos.
-function idMiniatura(m) {
-  if (modo === "PRESELECAO") return m.capaId || m.previaId || "";
-  return m.capaId || m.webId || m.originalId || "";
+// Lista de tentativas de imagem (ids em ordem de preferência), sem repetir.
+function candidatosImagem(ids, largura) {
+  const vistos = new Set(); const saida = [];
+  for (const id of ids) {
+    if (!id || vistos.has(id)) continue;
+    vistos.add(id);
+    saida.push(urlMiniatura(id, largura), urlMiniaturaReserva(id, largura));
+  }
+  return saida;
+}
+// Carrega img tentando cada candidato; chama aoFalhar se nenhum funcionar.
+function carregarImagem(img, candidatos, aoFalhar) {
+  let i = 0;
+  const tentar = () => {
+    if (i >= candidatos.length) { if (aoFalhar) aoFalhar(); return; }
+    img.src = candidatos[i++];
+  };
+  img.addEventListener("error", tentar);
+  tentar();
 }
 
-// Id da foto grande na tela cheia (vídeo é tratado à parte, via embed).
-function idFotoGrande(m) {
-  if (modo === "PRESELECAO") return m.previaId || m.capaId || "";
-  return m.webId || m.originalId || m.capaId || "";
+// Id da imagem de capa/miniatura da mídia, conforme o modo.
+// Na pré-seleção só previaId/capaId — webId/originalId nem são lidos.
+function idsMiniatura(m) {
+  if (modo === "PRESELECAO") return [m.capaId, m.previaId];
+  return [m.capaId, m.previaId, m.webId, m.originalId];
 }
+function idMiniatura(m) { return idsMiniatura(m).find(Boolean) || ""; }
+
+// Id da foto grande na tela cheia (vídeo é tratado à parte, via embed).
+function idsFotoGrande(m) {
+  if (modo === "PRESELECAO") return [m.previaId, m.capaId];
+  return [m.webId, m.originalId, m.previaId, m.capaId];
+}
+function idFotoGrande(m) { return idsFotoGrande(m).find(Boolean) || ""; }
 
 function idDownload(m) {
   if (modo !== "FINAL") return "";
@@ -197,6 +230,22 @@ async function gravarSelecaoRest(idsFavoritas, agora) {
   if (!resposta.ok) throw new Error("Firestore respondeu " + resposta.status);
 }
 
+// Registra abertura/download (abertaEm/baixouEm) via updateMask de um campo
+// só. Se as regras publicadas ainda não permitirem, falha em silêncio.
+const eventosRegistrados = new Set();
+function registrarEvento(campo) {
+  if (!tokenGaleria || eventosRegistrados.has(campo)) return;
+  eventosRegistrados.add(campo);
+  const url = urlDocumento(tokenGaleria) +
+    `?updateMask.fieldPaths=${campo}` +
+    "&key=" + encodeURIComponent(firebaseConfig.apiKey);
+  fetch(url, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fields: { [campo]: { integerValue: String(Date.now()) } } }),
+  }).catch(() => {});
+}
+
 // ---------- carregamento ----------
 async function carregar() {
   mostrarEstado("Carregando sua galeria…", "Só um instante.", { carregando: true });
@@ -267,12 +316,16 @@ async function carregar() {
 
   // Só mídia com arquivo visível neste modo vira tile (nada de quadro
   // quebrado por mídia ainda subindo ao Drive).
-  midias = (Array.isArray(dados.midias) ? dados.midias : []).filter(
-    (m) => m && typeof m === "object" && m.id &&
-      (modo === "PRESELECAO"
-        ? (m.previaId || m.capaId)
-        : (m.webId || m.originalId || m.capaId))
-  );
+  midias = (Array.isArray(dados.midias) ? dados.midias : [])
+    .filter((m) => m && typeof m === "object" && m.id &&
+      (m.previaId || m.capaId || m.webId || m.originalId))
+    .map((m) => {
+      if (modo !== "PRESELECAO") return m;
+      // Pré-seleção: descarta qualquer id de original/web que viesse no
+      // documento — aqui só existem prévia protegida e capa.
+      const { webId, originalId, ...resto } = m;
+      return resto;
+    });
   const idsValidos = new Set(midias.map((m) => m.id));
   favoritas = new Set(
     (Array.isArray(dados.favoritas) ? dados.favoritas : []).filter((id) => idsValidos.has(id))
@@ -280,7 +333,19 @@ async function carregar() {
   selecaoEnviadaEm = Number(dados.selecaoEnviadaEm) || 0;
   selecaoAlterada = false;
 
+  // Senha opcional: só se o documento trouxer senhaHash (SHA-256 hex da
+  // senha). O app atual não grava esse campo, então nada muda para as
+  // galerias existentes; quando gravar, a página pede a senha antes de
+  // mostrar as mídias (camada extra no navegador, não substitui o link
+  // secreto).
+  if (typeof dados.senhaHash === "string" && dados.senhaHash.length >= 32 &&
+      sessionStorage.getItem("kairos-galeria-" + tokenGaleria) !== dados.senhaHash) {
+    pedirSenha(dados.senhaHash);
+    return;
+  }
+
   montarCabecalho();
+  registrarEvento("abertaEm");
 
   if (!midias.length) {
     mostrarEstado(
@@ -298,6 +363,30 @@ async function carregar() {
   layoutMosaico();
   atualizarBarra();
   atualizarStatusSelecao();
+}
+
+function pedirSenha(hashEsperado) {
+  const caixa = $("senhaCaixa");
+  elEstado.hidden = true; elGaleria.hidden = true; elBarra.hidden = true;
+  caixa.hidden = false;
+  const entrada = $("senhaEntrada");
+  const erro = $("senhaErro");
+  entrada.focus();
+  const confirmar = async () => {
+    const texto = entrada.value || "";
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(texto));
+    const hex = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    if (hex === hashEsperado.toLowerCase()) {
+      sessionStorage.setItem("kairos-galeria-" + tokenGaleria, hashEsperado);
+      caixa.hidden = true;
+      carregar();
+    } else {
+      erro.hidden = false;
+      entrada.select();
+    }
+  };
+  $("senhaConfirmar").onclick = confirmar;
+  entrada.onkeydown = (e) => { if (e.key === "Enter") confirmar(); };
 }
 
 function montarCabecalho() {
@@ -325,11 +414,14 @@ function montarCabecalho() {
   const capa = galeria.capaId || midias.map(idMiniatura).find(Boolean);
   if (capa) {
     const img = new Image();
+    const candidatos = candidatosImagem([capa], 1200);
+    let i = 0;
     img.onload = () => {
-      elCapaFundo.style.backgroundImage = `url("${urlMiniatura(capa, 1200)}")`;
+      elCapaFundo.style.backgroundImage = `url("${img.src}")`;
       elCapaFundo.classList.add("visivel");
     };
-    img.src = urlMiniatura(capa, 1200);
+    img.onerror = () => { if (i < candidatos.length) img.src = candidatos[i++]; };
+    img.src = candidatos[i++];
   }
 }
 
@@ -348,27 +440,23 @@ function criarTile(m, indice) {
   const rotulo = m.nome || (m.tipo === "VIDEO" ? "Vídeo" : "Foto");
   tile.setAttribute("aria-label", `Abrir ${rotulo}`);
 
-  const miniaturaId = idMiniatura(m);
-  if (miniaturaId) {
+  if (idMiniatura(m)) {
     const img = document.createElement("img");
     img.loading = "lazy";
     img.decoding = "async";
     img.alt = rotulo;
-    img.src = urlMiniatura(miniaturaId, 800);
+    img.draggable = false;
     img.addEventListener("load", () => img.classList.add("carregada"));
-    img.addEventListener("error", () => {
-      // uma segunda tentativa em tamanho maior antes de desistir
-      if (!img.dataset.tentou) {
-        img.dataset.tentou = "1";
-        img.src = urlMiniatura(miniaturaId, 1600);
-      } else {
-        tile.classList.add("quebrada");
-      }
-    });
+    carregarImagem(img, candidatosImagem(idsMiniatura(m), 800),
+      () => tile.classList.add("quebrada"));
     tile.appendChild(img);
   } else {
     tile.classList.add("quebrada");
   }
+  const seloDownload = document.createElement("span");
+  seloDownload.className = "estado-download";
+  seloDownload.hidden = true;
+  tile.appendChild(seloDownload);
 
   const semImagem = document.createElement("span");
   semImagem.className = "sem-imagem";
@@ -514,12 +602,19 @@ function atualizarStatusSelecao() {
 }
 
 function atualizarBarra() {
+  const progresso = $("progressoDownloads");
   if (downloads) {
     elBotaoPrincipal.disabled = false;
     elBotaoPrincipal.textContent =
       `Cancelar downloads (${downloads.indice} de ${downloads.lista.length})`;
+    if (progresso) {
+      progresso.hidden = false;
+      progresso.firstElementChild.style.width =
+        Math.round(downloads.indice / Math.max(1, downloads.lista.length) * 100) + "%";
+    }
     return;
   }
+  if (progresso) progresso.hidden = true;
   if (modo === "PRESELECAO") {
     elBotaoPrincipal.disabled = enviando;
     elBotaoPrincipal.textContent = enviando
@@ -565,19 +660,96 @@ async function enviarSelecao() {
 }
 
 // ---------- downloads (álbum final) ----------
-function baixarUma(m) {
-  const id = idDownload(m);
-  if (!id) {
-    toast("Este arquivo ainda não está disponível para download.");
-    return;
+// Estado por mídia: baixando (com % quando dá para medir) -> concluído ✓
+// ou erro (toque de novo para tentar). Foto: baixa o arquivo original via
+// fetch com progresso e salva pelo navegador; se o fetch falhar, cai para
+// o link direto do Drive. Vídeo (arquivo grande): link direto do Drive,
+// sem passar pela memória da página.
+const estadoDownloads = new Map(); // id -> "baixando"|"concluido"|"erro"
+
+function marcarDownload(m, estado, texto) {
+  estadoDownloads.set(m.id, estado);
+  const indice = midias.findIndex((x) => x.id === m.id);
+  const tile = tiles[indice];
+  if (tile) {
+    const selo = tile.querySelector(".estado-download");
+    if (selo) {
+      selo.hidden = false;
+      selo.dataset.estado = estado;
+      selo.textContent = texto ||
+        (estado === "baixando" ? "Baixando…" :
+         estado === "concluido" ? "✓ Baixado" : "Erro — toque para tentar");
+    }
   }
+}
+
+function nomeArquivo(m) {
+  const nome = (m.nome || "").trim();
+  if (nome) return nome;
+  return (m.tipo === "VIDEO" ? "video" : "foto") + "-" + m.id.slice(0, 8);
+}
+
+function dispararLinkDireto(m) {
   const a = document.createElement("a");
-  a.href = urlDownload(id);
-  a.target = "_blank";
+  a.href = urlDownload(idDownload(m));
+  a.download = nomeArquivo(m);
   a.rel = "noopener";
   document.body.appendChild(a);
   a.click();
   a.remove();
+}
+
+async function baixarFotoComProgresso(m) {
+  const resposta = await fetch(urlOriginalFoto(idDownload(m)));
+  if (!resposta.ok || !resposta.body) throw new Error("HTTP " + resposta.status);
+  const total = Number(resposta.headers.get("content-length")) || 0;
+  const leitor = resposta.body.getReader();
+  const partes = []; let recebido = 0;
+  for (;;) {
+    const { done, value } = await leitor.read();
+    if (done) break;
+    partes.push(value); recebido += value.length;
+    if (total) marcarDownload(m, "baixando",
+      `Baixando… ${Math.min(100, Math.round(recebido / total * 100))}%`);
+  }
+  const blob = new Blob(partes, { type: resposta.headers.get("content-type") || "image/jpeg" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = nomeArquivo(m);
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function baixarUma(m) {
+  if (modo !== "FINAL") return false;
+  if (!idDownload(m)) {
+    marcarDownload(m, "erro", "Indisponível");
+    toast("Este arquivo ainda não está disponível para download.");
+    return false;
+  }
+  if (estadoDownloads.get(m.id) === "baixando") return false;
+  marcarDownload(m, "baixando");
+  registrarEvento("baixouEm");
+  try {
+    if (m.tipo === "VIDEO") {
+      dispararLinkDireto(m);
+      toast("Download do vídeo iniciado — acompanhe na barra de downloads do navegador.", 5000);
+    } else {
+      try {
+        await baixarFotoComProgresso(m);
+      } catch (e) {
+        console.warn("Download direto da foto falhou, usando link do Drive:", e);
+        dispararLinkDireto(m);
+      }
+    }
+    marcarDownload(m, "concluido");
+    return true;
+  } catch (erro) {
+    console.error("Erro no download:", erro);
+    marcarDownload(m, "erro");
+    toast("Não foi possível baixar agora. Confira a conexão e toque de novo.", 6000);
+    return false;
+  }
 }
 
 function pedirBaixarTodas() {
@@ -589,47 +761,34 @@ function pedirBaixarTodas() {
   elModalTexto.textContent =
     `São ${lista.length} ${lista.length === 1 ? "arquivo" : "arquivos"}, baixados um por um em sequência (não é um arquivo ZIP). ` +
     "O navegador pode pedir permissão para vários downloads — aceite para todos começarem. " +
-    "Em vídeos grandes, o Google Drive pode abrir uma página de confirmação; nesse caso, baixe esse vídeo pelo ícone dele na galeria.";
+    "Você acompanha o progresso na barra inferior e pode cancelar quando quiser.";
   elModalFundo.hidden = false;
   $("modalConfirmar").focus();
 }
 
-function iniciarBaixarTodas() {
+async function iniciarBaixarTodas() {
   const lista = midias.filter((m) => idDownload(m));
-  downloads = { lista, indice: 0, timer: null, iframes: [] };
+  downloads = { lista, indice: 0, cancelado: false };
   atualizarBarra();
-  const passo = () => {
-    if (!downloads) return;
-    if (downloads.indice >= downloads.lista.length) {
-      encerrarDownloads(
-        "Downloads iniciados. Se algum não começar, baixe um por um pelo ícone de cada mídia."
-      );
-      return;
-    }
-    const m = downloads.lista[downloads.indice];
+  let ok = 0, erros = 0;
+  for (const m of lista) {
+    if (downloads.cancelado) break;
     downloads.indice += 1;
     atualizarBarra();
-    toast(`Iniciando download ${downloads.indice} de ${downloads.lista.length}…`, 0);
-    // iframe escondido dispara o download sem abrir uma aba por arquivo
-    const iframe = document.createElement("iframe");
-    iframe.style.display = "none";
-    iframe.src = urlDownload(idDownload(m));
-    document.body.appendChild(iframe);
-    downloads.iframes.push(iframe);
-    downloads.timer = setTimeout(passo, 1200);
-  };
-  passo();
-}
-
-function encerrarDownloads(mensagem) {
-  if (!downloads) return;
-  clearTimeout(downloads.timer);
-  const iframes = downloads.iframes;
+    toast(`Baixando ${downloads.indice} de ${lista.length}…`, 0);
+    const sucesso = await baixarUma(m);
+    if (sucesso) ok++; else erros++;
+    // respiro entre arquivos (vídeo grande engrena no navegador)
+    await new Promise((r) => setTimeout(r, m.tipo === "VIDEO" ? 1500 : 350));
+  }
+  const cancelado = downloads.cancelado;
   downloads = null;
-  // dá tempo de o último download engrenar antes de remover os iframes
-  setTimeout(() => iframes.forEach((f) => f.remove()), 30000);
   atualizarBarra();
-  if (mensagem) toast(mensagem, 6000);
+  toast(cancelado
+    ? `Downloads cancelados (${ok} concluído(s)). Os que já começaram continuam no navegador.`
+    : erros
+      ? `${ok} download(s) concluído(s), ${erros} com erro — toque no selo de erro para tentar de novo.`
+      : `✓ Todos os ${ok} downloads foram concluídos/iniciados.`, 7000);
 }
 
 $("modalCancelar").addEventListener("click", () => { elModalFundo.hidden = true; });
@@ -643,7 +802,9 @@ elModalFundo.addEventListener("click", (e) => {
 
 elBotaoPrincipal.addEventListener("click", () => {
   if (downloads) {
-    encerrarDownloads("Downloads cancelados. Os que já começaram continuam no navegador.");
+    downloads.cancelado = true;
+    elBotaoPrincipal.textContent = "Cancelando…";
+    elBotaoPrincipal.disabled = true;
   } else if (modo === "PRESELECAO") {
     enviarSelecao();
   } else if (modo === "FINAL") {
@@ -688,8 +849,14 @@ function mostrarMidiaAtual() {
 
   if (m.tipo === "VIDEO") {
     // final: vídeo original; pré-seleção: só a prévia protegida, se existir
-    const embedId = modo === "FINAL" ? (m.originalId || m.webId || "") : (m.previaId || "");
+    const embedId = modo === "FINAL"
+      ? (m.originalId || m.webId || m.previaId || "") : (m.previaId || "");
     if (embedId) {
+      const caixa = document.createElement("div");
+      caixa.className = "tc-video-caixa";
+      const carregando = document.createElement("p");
+      carregando.className = "tc-aviso tc-carregando";
+      carregando.textContent = "Carregando vídeo…";
       const iframe = document.createElement("iframe");
       iframe.className = "tc-video";
       iframe.style.setProperty("--proporcao", String(proporcao(m)));
@@ -697,17 +864,29 @@ function mostrarMidiaAtual() {
       iframe.title = m.nome || "Vídeo";
       iframe.allow = "autoplay; fullscreen; encrypted-media";
       iframe.allowFullscreen = true;
-      elTcPalco.appendChild(iframe);
-    } else if (m.capaId) {
+      iframe.addEventListener("load", () => carregando.remove());
+      caixa.append(carregando, iframe);
+      if (modo === "FINAL" && idDownload(m)) {
+        const alt = document.createElement("button");
+        alt.type = "button";
+        alt.className = "botao-glass tc-alt";
+        alt.textContent = "Vídeo não abriu? Baixar o arquivo";
+        alt.addEventListener("click", () => baixarUma(m));
+        caixa.appendChild(alt);
+      }
+      elTcPalco.appendChild(caixa);
+    } else if (m.capaId || m.previaId) {
       // sem prévia tocável: mostra a capa protegida
       const caixa = document.createElement("div");
       caixa.className = "tc-poster";
       const img = document.createElement("img");
-      img.src = urlMiniatura(m.capaId, 1600);
+      carregarImagem(img, candidatosImagem([m.capaId, m.previaId], 1600));
       img.alt = m.nome || "Capa do vídeo";
       const aviso = document.createElement("p");
       aviso.className = "tc-aviso";
-      aviso.textContent = "Prévia protegida — o vídeo completo vem no álbum final.";
+      aviso.textContent = modo === "PRESELECAO"
+        ? "Prévia protegida — o vídeo completo vem no álbum final."
+        : "Prévia do vídeo indisponível — baixe o arquivo pelo botão de download.";
       caixa.append(img, aviso);
       elTcPalco.appendChild(caixa);
     } else {
@@ -717,18 +896,24 @@ function mostrarMidiaAtual() {
       elTcPalco.appendChild(aviso);
     }
   } else {
-    const id = idFotoGrande(m);
-    if (id) {
+    if (idFotoGrande(m)) {
+      const caixa = document.createElement("div");
+      caixa.className = "tc-foto-caixa";
+      const carregando = document.createElement("p");
+      carregando.className = "tc-aviso tc-carregando";
+      carregando.textContent = "Carregando foto…";
       const img = document.createElement("img");
       img.alt = m.nome || "Foto";
-      img.src = urlMiniatura(id, 2048);
-      img.addEventListener("error", () => {
-        if (!img.dataset.tentou) {
-          img.dataset.tentou = "1";
-          img.src = urlMiniatura(id, 1600);
-        }
+      img.draggable = false;
+      img.addEventListener("load", () => carregando.remove());
+      carregarImagem(img, candidatosImagem(idsFotoGrande(m), 2048), () => {
+        carregando.textContent = modo === "FINAL"
+          ? "A prévia não carregou. Toque no botão de download para baixar a foto."
+          : "A prévia não carregou. Confira a conexão e tente de novo.";
+        img.remove();
       });
-      elTcPalco.appendChild(img);
+      caixa.append(carregando, img);
+      elTcPalco.appendChild(caixa);
     } else {
       const aviso = document.createElement("p");
       aviso.className = "tc-aviso";
@@ -801,6 +986,18 @@ elTelaCheia.addEventListener("touchend", (e) => {
   toqueX = null;
   if (Math.abs(delta) > 55) navegar(delta < 0 ? 1 : -1);
 }, { passive: true });
+
+// ---------- proteção da pré-seleção ----------
+// Camada extra no navegador: sem menu de contexto nem arrastar a imagem.
+// (A proteção de verdade é o documento só trazer prévia/capa — nenhum
+// arquivo original é entregue nesta etapa.)
+document.addEventListener("contextmenu", (e) => {
+  if (modo === "PRESELECAO" && e.target.closest(".galeria, .tela-cheia, .cabecalho"))
+    e.preventDefault();
+});
+document.addEventListener("dragstart", (e) => {
+  if (modo === "PRESELECAO") e.preventDefault();
+});
 
 // ---------- início ----------
 carregar();
